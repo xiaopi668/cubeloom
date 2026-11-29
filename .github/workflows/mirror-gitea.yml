@@ -1,0 +1,99 @@
+name: Mirror to Gitea
+
+# Actions 跑在 GitHub 上，源码推送到自建 Gitea：
+#   ssh://git@git.xiaopi.ink:2222/xiaopi/cubeloom.git
+#
+# 需要配置（Settings → Secrets and variables → Actions）：
+#   Secret  GITEA_SSH_KEY     写入部署私钥（ed25519，不带密码）
+#   Secret  GITEA_SSH_KEY_PUB 可选，仅用于日志里打印指纹
+#   Var     GITEA_SSH_HOST    默认 git.xiaopi.ink
+#   Var     GITEA_SSH_PORT    默认 2222
+#   Var     GITEA_REPO        默认 xiaopi/cubeloom.git
+#
+# 注意：git.xiaopi.ink 目前挂在 Cloudflare 代理后面，代理不转发 2222，
+# 所以 GITEA_SSH_HOST 必须填「源站 IP」或一个 DNS-only（灰云）的主机名，
+# 否则 GitHub runner 连不上（本地的 ~/.ssh/config 也是同样的处理）。
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-gitea
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: push source → gitea
+    if: github.repository_owner == 'xiaopi668'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检查部署密钥
+        id: gate
+        env:
+          KEY: ${{ secrets.GITEA_SSH_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::warning title=跳过同步::未配置 GITEA_SSH_KEY，本次不推送（仓库仍以 GitHub 为准）"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 预检 SSH 端口
+        if: steps.gate.outputs.ready == 'true'
+        env:
+          HOST: ${{ vars.GITEA_SSH_HOST || 'git.xiaopi.ink' }}
+          PORT: ${{ vars.GITEA_SSH_PORT || '2222' }}
+        run: |
+          if timeout 8 bash -c "cat < /dev/null > /dev/tcp/$HOST/$PORT" 2>/dev/null; then
+            echo "$HOST:$PORT 可达"
+          else
+            echo "::error title=SSH 不可达::$HOST:$PORT 连不上。git.xiaopi.ink 在 Cloudflare 代理后面，代理不转发 2222；把 GITEA_SSH_HOST 设成源站 IP 或 DNS-only 主机名。"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.ready == 'true'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 配置 SSH
+        if: steps.gate.outputs.ready == 'true'
+        env:
+          KEY: ${{ secrets.GITEA_SSH_KEY }}
+          HOST: ${{ vars.GITEA_SSH_HOST || 'git.xiaopi.ink' }}
+          PORT: ${{ vars.GITEA_SSH_PORT || '2222' }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/gitea && chmod 600 ~/.ssh/gitea
+          ssh-keyscan -p "$PORT" -t ed25519 "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          {
+            echo "Host gitea-mirror"
+            echo "  HostName $HOST"
+            echo "  Port $PORT"
+            echo "  User git"
+            echo "  IdentityFile ~/.ssh/gitea"
+            echo "  IdentitiesOnly yes"
+          } >> ~/.ssh/config
+          chmod 600 ~/.ssh/config
+          ssh-keygen -lf ~/.ssh/gitea | sed 's/^/部署密钥指纹：/'
+
+      - name: 推送分支与 tag
+        if: steps.gate.outputs.ready == 'true'
+        env:
+          REPO: ${{ vars.GITEA_REPO || 'xiaopi/cubeloom.git' }}
+        run: |
+          set -euo pipefail
+          git remote add gitea "ssh://git@gitea-mirror/$REPO"
+          # 不用 --mirror / --prune：只增不删，Gitea 侧多出来的分支保持原样
+          git push gitea "refs/heads/*:refs/heads/*"
+          git push gitea --tags
+          echo "已同步到 ssh://git@gitea-mirror/$REPO"

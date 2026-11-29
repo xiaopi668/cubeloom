@@ -143,6 +143,35 @@ npm run build          # 预编译 build/{server,desktop,portable,mobile}，打�
 > `tsx` 已从 devDependencies 移到 dependencies：所有启动路径都是 `node node_modules/tsx/dist/cli.mjs`，
 > `npm ci --omit=dev` 之后必须还能跑。
 
+### 6.1 源码镜像到自建 Gitea
+
+**Actions 跑在 GitHub，源码同步推送到自建 Gitea**（`ssh://git@git.xiaopi.ink:2222/xiaopi/cubeloom.git`），
+由 `.github/workflows/mirror-gitea.yml` 在每次 push / tag 后执行。
+
+| 配置项 | 类型 | 说明 |
+|---|---|---|
+| `GITEA_SSH_KEY` | Secret | 部署私钥（ed25519，无口令），公钥加到 Gitea 账号「设置 → SSH 密钥」 |
+| `GITEA_SSH_HOST` | Variable | 默认 `git.xiaopi.ink`；**必须填源站 IP 或 DNS-only 主机名**，见下 |
+| `GITEA_SSH_PORT` | Variable | 默认 `2222` |
+| `GITEA_REPO` | Variable | 默认 `xiaopi/cubeloom.git` |
+
+⚠️ `git.xiaopi.ink` 目前是 Cloudflare 代理（橙云）记录，代理只转发 80/443/8443 等 Web 端口，
+**不转发 2222**，所以 `ssh://…:2222` 走到 Cloudflare 会直接超时。两条出路：
+
+1. 给 SSH 单独开一个 DNS-only（灰云）记录（如 `ssh.git.xiaopi.ink` → 源站 IP），把 `GITEA_SSH_HOST` 指过去；
+2. 或者直接填源站 IP。本地同样处理：`~/.ssh/config` 里给 `git.xiaopi.ink` 配 `HostName <源站 IP>` + `Port 2222`，
+   这样仓库里那条 `ssh://git@git.xiaopi.ink:2222/...` 不用改也能用。
+
+本机手动同步（等价于 CI 里的两步）：
+
+```bash
+git remote add gitea ssh://git@git.xiaopi.ink:2222/xiaopi/cubeloom.git   # 已配好
+git push gitea "refs/heads/*:refs/heads/*" && git push gitea --tags
+```
+
+> 只推分支和 tag，不用 `--mirror` / `--prune`：Gitea 侧多出来的分支保持原样，
+> 也不会因为本地删了分支就删远端。Gitea 只是只读镜像，**以 GitHub 为准**。
+
 ## 7. 代码约定
 
 - 无构建步骤：提交前至少 `npm run check:sandbox && npm test && npm run typecheck`；改动 `main.ts` 的导入链路再加一次启动冒烟

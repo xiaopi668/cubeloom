@@ -896,20 +896,27 @@ export async function purchasePcComponent(
 }
 
 /**
- * PE 商城：领取联机房间绑定的组件（VQ `LobbyService.PurchaseComponentAsync(isPe:true)`）。
+ * 联机专区「领取组件」的请求体，两种历史形状：
  *
- * host 用 g79mclobt（VQ: PeWebServer），body 的 item_id 必须是 JSON 字符串——
- * VQ 用 JsonConvert.ToString 发；发成数字会被判「参数错误」。
- * 必须用 PE 通道的 user-id/user-token：用 PC token 打这个接口回「参数错误」。
+ *   ads（Crow-Brother-Ads）：`item_id` 在顶层，`buy_path`/`coupon_ids`/`cdk_code` 也在顶层，
+ *                            `expertcomment_info` 只有三个 "0" 字段；
+ *   vq （VQ 1.6.2）        ：`buy_path`/`coupon_ids`/`cdk_code` 塞在 `expertcomment_info` 里，
+ *                            并在里面重复一次 `item_id`。
+ *
+ * 两个形状网易都认，但不同网关容忍度不一样：ADS 形状在 g79apigateway 上实测可用，
+ * VQ 形状在 g79mclobt 上可用。所以主用 ADS（g79apigateway），参数错误再退 VQ（g79mclobt）。
  */
-export async function purchasePeRoomComponent(
-  resId: string,
-  cred: X19Credential,
-  opts: X19PostOptions & { pcFallback?: boolean } = {}
-): Promise<PurchaseOutcome> {
-  const id = String(resId);
-  // VQ 全程按字符串发（JsonConvert.ToString）：item_id 发成数字会被判「参数错误」
-  const peBody = JSON.stringify({
+function pePurchaseBody(id: string, shape: "ads" | "vq"): string {
+  if (shape === "ads") {
+    return JSON.stringify({
+      item_id: id,
+      expertcomment_info: { expertcomment_id: "0", video_url: "0", expert_id: "0" },
+      buy_path: `首页-联机大厅-详情页:${id}`,
+      coupon_ids: [],
+      cdk_code: "",
+    });
+  }
+  return JSON.stringify({
     item_id: id,
     expertcomment_info: {
       item_id: id,
@@ -921,21 +928,39 @@ export async function purchasePeRoomComponent(
       cdk_code: "",
     },
   });
+}
+
+/**
+ * PE 商城：领取联机房间绑定的组件。
+ *
+ * 参考 `adb-lanlu/Crow-Brother-Ads`（`Attack/Program.cs`）的领取调用：
+ *   POST https://g79apigatewayobt.minecraft.cn/pe-purchase-item/
+ *   {"item_id":"<res_id>","expertcomment_info":{"expertcomment_id":"0","video_url":"0","expert_id":"0"},
+ *    "buy_path":"首页-联机大厅-详情页:<res_id>","coupon_ids":[],"cdk_code":""}
+ *
+ * 必须用 PE 通道的 user-id/user-token（PC token 打这个接口会回「参数错误」）。
+ * 请求顺序：ADS 形状 + g79apigateway → VQ 形状 + g79mclobt → （可选）PC 商城。
+ * `16 目标找不到` / `另一处登录` 不换形状（换也没用），直接抛。
+ */
+export async function purchasePeRoomComponent(
+  resId: string,
+  cred: X19Credential,
+  opts: X19PostOptions & { pcFallback?: boolean } = {}
+): Promise<PurchaseOutcome> {
+  const id = String(resId);
   // PE 接口只认 PE 通道的登录态；没有 PE token 时才退回 PC token（旧版本账号）
   const peCred = peCredential(cred);
-  /**
-   * host 顺序：g79mclobt（VQ 的 PeWebServer）→ g79apigateway（攻击器 Crow-Brother-Ads 用的）。
-   * 两个都是网易的 PE 网关，实测都能处理 /pe-purchase-item/；某个域名抽风/被限时换一个还有机会。
-   * 只在「传输层/参数类」失败时换 host——`16 目标找不到`（ID 不对）和「另一处登录」（token 过期）换 host 没用。
-   */
-  const HOSTS = [RENTAL_HOST, LOBBY_HOST];
+  const attempts: Array<{ host: string; shape: "ads" | "vq" }> = [
+    { host: LOBBY_HOST, shape: "ads" },
+    { host: RENTAL_HOST, shape: "vq" },
+  ];
   let data: any;
   let lastErr: any = null;
-  for (const host of HOSTS) {
+  for (const attempt of attempts) {
     try {
-      data = await x19Post<any>("/pe-purchase-item/", peBody, peCred, {
+      data = await x19Post<any>("/pe-purchase-item/", pePurchaseBody(id, attempt.shape), peCred, {
         ...opts,
-        host,
+        host: attempt.host,
         allowCodes: ["502", "16"],
       });
       lastErr = null;
@@ -943,10 +968,12 @@ export async function purchasePeRoomComponent(
     } catch (e: any) {
       const err = normalizePurchaseError(e, "pe", "/pe-purchase-item/");
       lastErr = err;
+      // token 过期 / 商品 ID 不对：换形状或换域名都没用
       if (isPeSessionStaleError(err) || isItemNotFoundError(err)) break;
-      // 只有「域名/网络层」失败才换 host；参数错误直接走 PC 回退，别多打一次
-      const transport = /HTTP [45]|请求失败|timeout|ECONN|ENOTFOUND|socket|fetch failed/i.test(err.message);
-      if (!transport) break;
+      const retryable = /参数错误|invalid|param|HTTP [45]|请求失败|timeout|ECONN|ENOTFOUND|socket|fetch failed/i.test(
+        err.message
+      );
+      if (!retryable) break;
     }
   }
   if (lastErr) {

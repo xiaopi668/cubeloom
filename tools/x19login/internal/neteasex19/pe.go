@@ -28,6 +28,9 @@ import (
 const (
 	peServerListURL = "https://g79.update.netease.com/serverlist/ios_release_webv2.json"
 	peCoreFallback  = "https://g79obtcore.minecraft.cn:8443"
+	// peCoreWebFallback：同一套 /pe-authentication 的 443 入口。
+	// 8443 在部分网络会在 TLS 握手阶段被对端断开（EOF），443 一般可用。
+	peCoreWebFallback = "https://g79obtcore.minecraft.cn"
 
 	peEngineVersion = "3.8.15.292807"
 	pePatchVersion  = "3.8.16.292826"
@@ -328,22 +331,98 @@ func peSauthInner(cookie *SauthCookie) (map[string]any, error) {
 	return m, nil
 }
 
+// peCoreOverride 允许强制指定 PE 核心服（排查用，例如 FB_PE_CORE=https://g79obtcore.minecraft.cn）
+func peCoreOverride() string {
+	return strings.TrimRight(strings.TrimSpace(os.Getenv("FB_PE_CORE")), "/")
+}
+
+// peCoreCandidates 按优先级给出 PE 核心服地址。
+//
+// 服务器列表下发的是 https://g79obtcore.minecraft.cn:8443（peCoreServerURL），但实测
+// （2026-12）部分网络到 8443 会在 TLS 握手阶段被对端直接断开，Go 侧表现为
+// "Post \"https://…:8443/pe-authentication\": EOF"；同一主机的 443 跑的是同一套
+// /pe-authentication 接口（G79 V12 加解密完全一致，能正常返回加密 JSON）。
+// 所以先试 443，再回落到服务器列表里的地址；FB_PE_CORE 可以强制指定（只试它）。
+func peCoreCandidates(ctx context.Context, client *http.Client) []string {
+	var out []string
+	add := func(u string) {
+		u = strings.TrimRight(strings.TrimSpace(u), "/")
+		if u == "" {
+			return
+		}
+		for _, e := range out {
+			if e == u {
+				return
+			}
+		}
+		out = append(out, u)
+	}
+	if ov := peCoreOverride(); ov != "" {
+		add(ov)
+		return out
+	}
+	add(peCoreWebFallback)
+	add(peCoreServerURL(ctx, client))
+	return out
+}
+
+// peTransportError 把「连不上 / TLS 被断」和「账号或签名不对」分开：
+// 前者换个地址还有救，后者换地址没意义。
+func peTransportError(core string, err error) error {
+	target := strings.TrimPrefix(strings.TrimPrefix(core, "https://"), "http://")
+	msg := err.Error()
+	hint := "网络层失败（DNS/TCP/TLS），不是账号或签名问题"
+	switch {
+	case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || strings.Contains(msg, "EOF"):
+		hint = "TLS 握手被对端断开：常见原因是代理/防火墙不放行该端口，或该出口 IP 被限流"
+	case strings.Contains(msg, "connection refused"):
+		hint = "端口被拒绝：对端没有在该端口提供服务"
+	case strings.Contains(msg, "i/o timeout") || strings.Contains(msg, "context deadline"):
+		hint = "连接超时：网络不通或被丢包"
+	case strings.Contains(msg, "no such host"):
+		hint = "DNS 解析失败：检查 DNS 或代理的域名规则"
+	}
+	return fmt.Errorf("PE 认证请求失败（%s）：%s：%w", target, hint, err)
+}
+
 // PeLogin 用 sauth 换 PE 通道 token（MKeyService.PeLoginWithSauthAsync）
+//
+// 会按 peCoreCandidates 的顺序逐个核心服地址尝试：只有「网络层失败」才会换下一个，
+// 服务端已经应答（签名/sauth/code 不对）就直接把错误交回去。
 func PeLogin(ctx context.Context, cookie *SauthCookie, client *http.Client, cachePath string) (*PeSession, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	core := peCoreServerURL(ctx, client)
 
+	var lastErr error
+	for _, core := range peCoreCandidates(ctx, client) {
+		sess, retryable, err := peLoginOnce(ctx, client, core, cookie, cachePath)
+		if err == nil {
+			return sess, nil
+		}
+		lastErr = err
+		if !retryable {
+			return nil, err
+		}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("没有可用的 PE 核心服地址")
+	}
+	return nil, lastErr
+}
+
+// peLoginOnce 用指定核心服地址做一次 PE 认证。
+// 第二个返回值表示「网络层失败、可以换个地址重试」。
+func peLoginOnce(ctx context.Context, client *http.Client, core string, cookie *SauthCookie, cachePath string) (*PeSession, bool, error) {
 	seed := randomUUID()
 	message := peEngineVersion + peEngineHash1 + pePatchVersion + peEngineHash2 + seed
 	sign, err := peSign(message, peSignOffset, peSignRounds)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	inner, err := peSauthInner(cookie)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	payload := map[string]any{
@@ -357,40 +436,40 @@ func PeLogin(ctx context.Context, cookie *SauthCookie, client *http.Client, cach
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	enc, err := httpEncryptG79V12(body)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	url := strings.TrimRight(core, "/") + "/pe-authentication"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(hex.EncodeToString(enc)))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "okhttp/3.12.13")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("PE 认证请求失败: %w", err)
+		return nil, true, peTransportError(core, err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return nil, fmt.Errorf("PE 认证响应读取失败: %w", err)
+		return nil, true, peTransportError(core, err)
 	}
 	text := strings.TrimSpace(string(raw))
 	// 服务端偶尔直接回明文 JSON（例如网关限流），先兼容
 	if !strings.HasPrefix(text, "{") {
 		bin, derr := hex.DecodeString(text)
 		if derr != nil {
-			return nil, fmt.Errorf("PE 认证响应不是 hex（HTTP %d）: %s", resp.StatusCode, truncate(text, 160))
+			return nil, false, fmt.Errorf("PE 认证响应不是 hex（HTTP %d）: %s", resp.StatusCode, truncate(text, 160))
 		}
 		text, derr = httpDecryptG79V12Large(bin)
 		if derr != nil {
-			return nil, fmt.Errorf("PE 响应解密失败: %w", derr)
+			return nil, false, fmt.Errorf("PE 响应解密失败: %w", derr)
 		}
 	}
 
@@ -403,24 +482,24 @@ func PeLogin(ctx context.Context, cookie *SauthCookie, client *http.Client, cach
 		} `json:"entity"`
 	}
 	if err := json.Unmarshal(bytes.TrimSpace([]byte(text)), &out); err != nil {
-		return nil, fmt.Errorf("PE 响应解析失败: %w（%s）", err, truncate(text, 160))
+		return nil, false, fmt.Errorf("PE 响应解析失败: %w（%s）", err, truncate(text, 160))
 	}
 	if code := strings.TrimSpace(out.Code.String()); code != "" && code != "0" {
 		msg := out.Message
 		if msg == "" {
 			msg = "PE 认证失败(code=" + code + ")"
 		}
-		return nil, errors.New(msg)
+		return nil, false, errors.New(msg)
 	}
 	entityID, convErr := strconv.ParseUint(strings.TrimSpace(out.Entity.EntityID.String()), 10, 64)
 	if convErr != nil || entityID == 0 || out.Entity.Token == "" {
-		return nil, errors.New("PE 响应缺少 entity_id 或 token")
+		return nil, false, errors.New("PE 响应缺少 entity_id 或 token")
 	}
 	return &PeSession{
 		EntityID: entityID,
 		Token:    out.Entity.Token,
 		CoreURL:  core,
-	}, nil
+	}, false, nil
 }
 
 // randomUUID 生成标准 8-4-4-4-12 UUID（PE seed 用，服务端只当随机串）

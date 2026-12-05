@@ -242,7 +242,7 @@ npm run admin                 # 2. 打开面板 →「网易版」页
 >
 > **组件是手动领取的**（进房流程不会自动购买）。报错里会给出组件 ID：联机大厅是房间列表里的 `res_id`（例如 `4659475350398889607`），本地联机通常是房间号（`501` 响应里的 `entity` 是 `null`，不带组件 ID）。把它填到「组件 ID」后点 **「领取组件」**：
 >
-> 具体做了什么：① 先查 `/item-channel/query/search-item-channel-list-by-id`（`channel_id=5`）的 `buy_state`，**已经拥有就跳过下单**；② 走 PE 商城 `/pe-purchase-item/`（host `g79mclobt.minecraft.cn`，`item_id` 必须是 JSON 字符串），PE 回 `code=16 目标找不到` 才换 PC 商城、`502 物品已经获得` 按成功处理；③ 领完自动重试**一次**进房，成功就把 `host:port` 直接显示出来（不会重复下单）。
+> 具体做了什么：① 先查 `/item-channel/query/search-item-channel-list-by-id`（`channel_id=5`）的 `buy_state`，**已经拥有就跳过下单**；② 走 PE 商城 `/pe-purchase-item/`，默认用 **Crow-Brother-Ads** 的请求形状 + `g79apigatewayobt.minecraft.cn`（`item_id`/`buy_path` 都在顶层，`item_id` 必须是 JSON 字符串），被判「参数错误」再退 VQ 形状 + `g79mclobt.minecraft.cn`；`code=16 目标找不到` 才换 PC 商城、`502 物品已经获得` 按成功处理；③ 领完自动重试**一次**进房，成功就把 `host:port` 直接显示出来（不会重复下单）。
 >
 > **「您的帐号在另一处登录」是什么**：不是手机抢了会话，而是**手里的 PE token 已经被下一次 `/pe-authentication` 顶掉**——网易每成功登录一次 PE，同账号之前的 PE token 立刻作废。Cubeloom 的处理：把 `peTokenAt` 存进 `session.json`；领组件/进房前 token 超过 30 分钟先刷新；真撞上就用 sauth 重登一次（同时换新 x19 + PE）再重试一次。
 >

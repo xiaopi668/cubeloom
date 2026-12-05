@@ -781,11 +781,14 @@ test("手动领取：有 PE token 就只打 PE 商城一个请求（不重复下
   const out = await purchaseComponentManually("4659475350398889607", peCred, { fetchImpl: fakeFetch });
   assert.deepEqual(out, { channel: "pe", itemId: "4659475350398889607", alreadyOwned: false });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, "https://g79mclobt.minecraft.cn/pe-purchase-item/");
+  // 默认按 Crow-Brother-Ads（ADS）的形状和网关来：g79apigateway + 顶层 buy_path
+  assert.equal(calls[0].url, "https://g79apigatewayobt.minecraft.cn/pe-purchase-item/");
   assert.equal(calls[0].headers["user-id"], "3102995735");
-  // item_id 必须是 JSON 字符串（VQ 用 JsonConvert.ToString；发数字被判「参数错误」）
-  assert.equal(JSON.parse(calls[0].body).item_id, "4659475350398889607");
-  assert.equal(JSON.parse(calls[0].body).expertcomment_info.buy_path, "首页-联机大厅-详情页:4659475350398889607");
+  const body = JSON.parse(calls[0].body);
+  // item_id 必须是 JSON 字符串（发数字被判「参数错误」）
+  assert.equal(body.item_id, "4659475350398889607");
+  assert.equal(body.buy_path, "首页-联机大厅-详情页:4659475350398889607");
+  assert.deepEqual(body.expertcomment_info, { expertcomment_id: "0", video_url: "0", expert_id: "0" });
 });
 
 test("手动领取：502「物品已经获得」等价成功，不再换通道重复下单", async () => {
@@ -921,16 +924,37 @@ test("按联机专区组件 ID 列房间：走 list-room-by-res-id", async () =>
   assert.equal(body.with_friend, true);
 });
 
-test("PE 领取：第一个域名网络失败时换 g79apigateway 再试", async () => {
+test("PE 领取：ADS 网关网络失败时换 g79mclobt 的 VQ 形状", async () => {
   const hosts: string[] = [];
-  const fakeFetch = (async (url: string) => {
+  const bodies: any[] = [];
+  const fakeFetch = (async (url: string, init: any) => {
     hosts.push(new URL(url).host);
+    bodies.push(JSON.parse(init.body));
     if (hosts.length === 1) throw new TypeError("fetch failed");
     return new Response(JSON.stringify({ code: 0 }), { status: 200 });
   }) as unknown as typeof fetch;
   const out = await purchasePeRoomComponent("4659475350398889607", CRED, { fetchImpl: fakeFetch });
   assert.equal(out.alreadyOwned, false);
-  assert.deepEqual(hosts, ["g79mclobt.minecraft.cn", "g79apigatewayobt.minecraft.cn"]);
+  assert.deepEqual(hosts, ["g79apigatewayobt.minecraft.cn", "g79mclobt.minecraft.cn"]);
+  // 第一次：ADS 形状（expertcomment_info 里没有 buy_path）
+  assert.equal(bodies[0].buy_path, "首页-联机大厅-详情页:4659475350398889607");
+  assert.equal(bodies[0].expertcomment_info.buy_path, undefined);
+  // 第二次：VQ 形状（buy_path 塞在 expertcomment_info 里）
+  assert.equal(bodies[1].expertcomment_info.buy_path, "首页-联机大厅-详情页:4659475350398889607");
+});
+
+test("PE 领取：ADS 形状被判参数错误时换 VQ 形状重试一次", async () => {
+  const bodies: any[] = [];
+  const fakeFetch = (async (_url: string, init: any) => {
+    bodies.push(JSON.parse(init.body));
+    if (bodies.length === 1) return new Response(JSON.stringify({ code: 500, message: "参数错误" }), { status: 200 });
+    return new Response(JSON.stringify({ code: 0 }), { status: 200 });
+  }) as unknown as typeof fetch;
+  resetLobbyCooldown();
+  const out = await purchasePeRoomComponent("4659475350398889607", CRED, { fetchImpl: fakeFetch });
+  assert.equal(out.channel, "pe");
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[1].expertcomment_info.buy_path, "首页-联机大厅-详情页:4659475350398889607");
 });
 
 test("PE 领取：目标找不到（16）不换域名，直接报错", async () => {

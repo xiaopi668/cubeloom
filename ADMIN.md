@@ -332,7 +332,7 @@ Cubeloom **不会自动购买**，只把组件 ID 报出来：
 点 **「领取组件」** 之后依次做三件事（一次点击最多产生一个购买请求）：
 
 1. 查 `/item-channel/query/search-item-channel-list-by-id`（`channel_id=5`）的 `buy_state`，**已经拥有就跳过下单**；
-2. 走 PE 商城 `/pe-purchase-item/`（`g79mclobt.minecraft.cn`，`item_id` 必须是 JSON 字符串）；PE 回 `code=16 目标找不到` 才换 PC 商城；`502 物品已经获得` 按成功处理；
+2. 走 PE 商城 `/pe-purchase-item/`：默认 **Crow-Brother-Ads 形状 + `g79apigatewayobt`**（`item_id`/`buy_path` 顶层，`item_id` 必须是 JSON 字符串），参数错误再退 VQ 形状 + `g79mclobt`；`code=16 目标找不到` 才换 PC 商城，`502 物品已经获得` 按成功处理；
 3. 自动重试**一次**进房，成功就把 `host:port` 显示出来。
 
 PE token 相关：

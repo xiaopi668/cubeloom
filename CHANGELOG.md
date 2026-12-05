@@ -3,6 +3,16 @@
 版本号在 `package.json`（`version`）和 `packaging/android/app/build.gradle`（`versionName` / `versionCode`）两处同步。
 0.1.6 之前有 git tag（`v0.1.2` … `v0.1.6`）；之后按功能批次归纳，逐条提交见 GitHub 提交历史。
 
+## 0.2.10
+
+**领取组件改为按 Crow-Brother-Ads（ADS）开源项目的调用方式**
+
+- 请求体改成 ADS 形状：`item_id`、`buy_path`、`coupon_ids`、`cdk_code` 都在顶层，`expertcomment_info` 只保留三个 `"0"` 字段
+- 默认网关改成 ADS 用的 `g79apigatewayobt.minecraft.cn`；参数错误/网络错误时退回 VQ 形状 + `g79mclobt.minecraft.cn`
+- 仍然是 PE token 优先、`16 目标找不到` / `另一处登录` 不重试、`502 已拥有` 视为成功、全程最多 3 个请求（ADS → VQ → PC）
+- 测试 137 条（更新 ADS 形状/顺序断言，新增「参数错误换 VQ 形状」用例）
+- 版本 0.2.10（versionCode 44）
+
 ## 0.2.9
 
 **新增 4399 渠道登录与 Cookie 登录**

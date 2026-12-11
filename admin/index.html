@@ -293,8 +293,8 @@
         <button class="btn small ghost" id="nte-logout">退出登录</button>
       </div>
       <label class="log-info" style="display:flex;align-items:center;gap:6px;margin-top:8px;white-space:normal">
-        <input id="nte-pe-toggle" type="checkbox" />
-        同时登录 PE（基岩版）通道 —— 默认关闭：登录时多做一次 PE 认证会占用一次网易登录频控额度；联机大厅/本地联机需要 PE 时，点「领取组件」「测试房间」会自动用 sauth 补一次
+        <input id="nte-pe-toggle" type="checkbox" checked disabled />
+        PE（基岩版）通道 —— 登录必选：用同一份 sauth 顺带拿 PE token，领取联机专区组件、进联机大厅/本地联机都用 PE；没有 PE token 视为登录失败（不再退回 PC）
       </label>
       <div id="nte-sms-row" class="sl-row" style="display:none;margin-top:8px">
         <input id="nte-sms-code" type="text" placeholder="短信验证码" inputmode="numeric" />

@@ -3,6 +3,13 @@
 版本号在 `package.json`（`version`）和 `packaging/android/app/build.gradle`（`versionName` / `versionCode`）两处同步。
 0.1.6 之前有 git tag（`v0.1.2` … `v0.1.6`）；之后按功能批次归纳，逐条提交见 GitHub 提交历史。
 
+## 0.2.11
+
+- 面板「同时登录 PE（基岩版）通道」改为**默认勾选**：登录时就用同一份 sauth 拿 PE token，领联机专区组件/进联机大厅可直接用
+- 仍可手动取消（PE 登录会占一次网易登录频控额度；PC 被挤下线时建议关掉，按需自动补）
+- 联机大厅/本地联机进房与组件领取**只走 PE 通道**：不再回退 PC（PC 凭据进同一间房仍然 501，PC 商城也查不到联机专区商品）；没有 PE token 时直接提示用 PE 模式登录，而不是悄悄换通道白打请求
+- 版本 0.2.11（versionCode 45）
+
 ## 0.2.10
 
 **领取组件改为按 Crow-Brother-Ads（ADS）开源项目的调用方式**

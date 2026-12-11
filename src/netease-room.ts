@@ -545,19 +545,15 @@ export async function purchaseLobbyComponent(
 export type LobbyChannel = "pe" | "pc";
 
 /**
- * 通道顺序：有 PE token 就先 PE。
+ * 通道顺序：**只走 PE**。
  *
- * 实测（2026-11-15，uid 955512087 / PE entity 3102995735）：
- * 同一个网易账号，联机专区商品的归属记在 **PE entity** 上——
+ * 实测（2026-11-15）：联机专区商品的归属记在 PE entity 上——
  *   PE 凭据 + 已领取的专区 → `/online-lobby-room-enter` code=0；
  *   PC 凭据 + 同一个已领取的专区 → 仍然 code=501「物品还未获得」。
- * 所以联机大厅必须先用 PE 通道进；PC 通道留作退路（PC 侧专区物品/没有 PE 登录态时）。
+ * 所以 PC 通道对大厅房间没有意义，这里不再回退：没有 PE 登录态就直接报错。
  */
 export function lobbyChannelOrder(cred: X19Credential): LobbyChannel[] {
-  const order: LobbyChannel[] = [];
-  if (hasPeSession(cred)) order.push("pe");
-  if (String(cred.token || "").trim()) order.push("pc");
-  return order.length ? order : ["pc"];
+  return hasPeSession(cred) ? ["pe"] : [];
 }
 
 /** 取某个通道对应的 cred */
@@ -586,8 +582,12 @@ async function enterLobbyRoom(
   opts: X19PostOptions
 ): Promise<LobbyEnterResult> {
   const body = JSON.stringify(payload);
+  const channels = lobbyChannelOrder(cred);
+  if (!channels.length) {
+    throw new X19ApiError("当前账号没有 PE 通道登录态：请用「PE 模式」重新登录后再进房", "pe-required");
+  }
   let notOwned: LobbyEnterResult | null = null;
-  for (const channel of lobbyChannelOrder(cred)) {
+  for (const channel of channels) {
     const data = await x19Post<any>("/online-lobby-room-enter", body, credForLobbyChannel(cred, channel), {
       ...opts,
       host: LOBBY_HOST,
@@ -607,7 +607,7 @@ async function enterLobbyRoom(
     }
     return result;
   }
-  return notOwned || { channel: "pc", code: "-1", message: "无响应", resId: "", raw: null };
+  return notOwned || { channel: "pe", code: "-1", message: "无响应", resId: "", raw: null };
 }
 
 /** 联机大厅：进房 → 取服务器地址 → 退房（和 VQ 的顺序一致） */
@@ -978,7 +978,7 @@ export async function purchasePeRoomComponent(
   }
   if (lastErr) {
     // 有些账号/服务端只认 PC 的购买接口，PE 接口会回「参数错误」
-    if (opts.pcFallback !== false && /参数错误|invalid|param/i.test(lastErr.message)) {
+    if (opts.pcFallback === true && /参数错误|invalid|param/i.test(lastErr.message)) {
       return purchasePcComponent(id, cred, opts);
     }
     throw lastErr;
@@ -988,7 +988,7 @@ export async function purchasePeRoomComponent(
   if (code === "502") return { channel: "pe", itemId: id, alreadyOwned: true };
   if (code === "16") throw new X19ApiError(`PE 商城${data?.message || "目标找不到"}`, ITEM_NOT_FOUND);
   const err = normalizePurchaseError(data, "pe", "/pe-purchase-item/");
-  if (opts.pcFallback !== false && /参数错误|invalid|param/i.test(err.message)) {
+  if (opts.pcFallback === true && /参数错误|invalid|param/i.test(err.message)) {
     return purchasePcComponent(id, cred, opts);
   }
   throw err;
@@ -1012,27 +1012,20 @@ export async function purchaseComponentManually(
 ): Promise<PurchaseOutcome> {
   const itemId = String(id ?? "").trim();
   if (!itemId) throw new X19ApiError("请填写组件 ID");
-  // 有可用的 PE 登录态就先走 PE 商城（联机专区都在 PE 商城），没有才退回 PC
-  const order: Array<"pe" | "pc"> = hasPeSession(cred) ? ["pe", "pc"] : ["pc"];
-  const errors: string[] = [];
-  for (const channel of order) {
-    try {
-      if (channel === "pe") {
-        return await purchasePeRoomComponent(itemId, cred, { ...opts, pcFallback: false });
-      }
-      return await purchasePcComponent(itemId, cred, opts);
-    } catch (e: any) {
-      const msg = String(e?.message ?? e);
-      if (/频繁|rate.?limit/i.test(msg)) {
-        notePurchaseRateLimit(msg);
-        throw e;
-      }
-      // PE 登录态失效：必须刷新 PE 再重试，换通道没有意义
-      if (isPeSessionStaleError(e)) throw e;
-      errors.push(msg);
-    }
+  // 面板「领取组件」直接调这里：限流冷却要在这里就挡住，连点不会继续打网易
+  assertPurchaseCooldown();
+  if (!hasPeSession(cred)) {
+    throw new X19ApiError("领取联机专区组件需要 PE 通道登录态（当前设置为只走 PE，不回退 PC）", "pe-required");
   }
-  throw new X19ApiError(`组件 ${itemId} 领取失败（${errors.join("；")}）`);
+  // 只走 PE 商城；PC 商城没有联机专区商品，不再回退
+  try {
+    return await purchasePeRoomComponent(itemId, cred, { ...opts, pcFallback: false });
+  } catch (e: any) {
+    // 面板「领取组件」直接调这个函数，限流也要落冷却，不然连点会把限流越攒越久
+    const msg = String(e?.message ?? e);
+    if (/频繁|rate.?limit/i.test(msg)) notePurchaseRateLimit(msg);
+    throw e;
+  }
 }
 
 /**

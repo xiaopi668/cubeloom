@@ -1053,7 +1053,7 @@ function loginSnapshot() {
     status: s?.state.status ?? "idle",
     entityId: x19Cred?.entityId ?? s?.state.entityId ?? "",
     name: x19Cred?.name || s?.state.name || "",
-    error: s?.state.error ?? "",
+    error: lastLoginError || s?.state.error || "",
     sms: s?.state.sms ?? null,
     notices: s?.state.notices.slice(-20) ?? [],
     expiresAt: x19Cred?.expiresAt ?? 0,
@@ -1261,6 +1261,8 @@ let authCooldown: AuthCooldown = (() => {
 })();
 /** 最近一次刷新登录态的真实失败原因（面板/接口报错用它，不再一律写成「频控」） */
 let lastAuthError = "";
+/** 最近一次登录失败原因（PE-only 模式下用来告诉面板为什么没登进去） */
+let lastLoginError = "";
 /** 刷新并发去重：同时点两次按钮不该发两次登录请求 */
 let authRefreshPromise: Promise<boolean> | null = null;
 
@@ -1354,13 +1356,18 @@ async function refreshCredsWithSauth(reason: string): Promise<boolean> {
       log(`PE 通道没拿到：${peMsg || "原因未知"}（冷却 20 分钟后再试）`);
       setAuthCooldown(20 * 60_000, lastAuthError);
     }
+    if (!peToken) {
+      // 只走 PE：刷新没拿到 PE token 就保留旧凭据（PE 那边已失效，下次操作会报 pe-required）
+      log("刷新没有拿到 PE token（当前只走 PE 通道），保留旧凭据不覆盖");
+      return false;
+    }
     x19Cred = {
       entityId: state.entityId || x19Cred?.entityId || "",
       name: state.name || x19Cred?.name || "",
       token: state.token,
-      peEntityId: peToken ? state.peEntityId || String(x19Cred?.peEntityId ?? "") : "",
+      peEntityId: state.peEntityId || String(x19Cred?.peEntityId ?? ""),
       peToken,
-      peTokenAt: peToken ? Date.now() : 0,
+      peTokenAt: Date.now(),
       at: Date.now(),
       expiresAt: Date.now() + X19_TOKEN_TTL,
     };
@@ -1484,13 +1491,23 @@ function startX19Login(input: any) {
       account,
       password,
       sauth: String(input?.sauth ?? "") || undefined,
-      pe: input?.pe === true,
+      pe: input?.pe !== false,
       emitSauth: true,
     },
     { onLog: (line) => log(line) }
   );
   x19Session.wait().then((state) => {
-    if (state.status !== "ok") return;
+    if (state.status !== "ok") {
+      lastLoginError = state.error || "登录失败";
+      return;
+    }
+    // 只走 PE：拿不到 PE token 就当登录没成功（不再静默退化成 PC）
+    if (!state.peToken) {
+      lastLoginError = `PE 通道认证失败：${state.peError || "没有返回 pe_token"}（当前设置为只走 PE 通道）`;
+      log(lastLoginError);
+      return;
+    }
+    lastLoginError = "";
     x19Cred = {
       entityId: state.entityId,
       name: state.name,
@@ -1535,6 +1552,12 @@ async function finishLoginWithSauth(
   const state = await session.wait(125_000);
   if (state.status !== "ok" || !state.token) {
     return { ok: false, error: state.error || `登录失败（${state.status}）` };
+  }
+  if (!state.peToken) {
+    return {
+      ok: false,
+      error: `PE 通道认证失败：${state.peError || "没有返回 pe_token"}（当前设置为只走 PE 通道）`,
+    };
   }
   x19Cred = {
     entityId: state.entityId,
@@ -1614,18 +1637,16 @@ async function resolveRoomForPanel(body: any) {
 
   const cred = await ensureCred();
   /**
-   * 联机大厅 / 本地联机默认走 PE 通道。
+   * 联机大厅 / 本地联机**只走 PE 通道**。
    *
    * 实测（2026-11-15）：同一个网易账号，联机专区商品的归属记在 PE entity 上——
    * 领取走 PE 商城（channel_id=5），进房也得用 PE 凭据，否则同一间房仍回 501。
-   * `channel=pc` 保留成排查开关（强制用 PC 登录态打大厅接口）。
+   * 所以这里不再提供「强制 PC」的排查开关：没有 PE 登录态就直接报错。
    */
-  const channel = String(body?.channel ?? "").trim().toLowerCase();
   const baseCred = credOf(cred);
-  if (channel !== "pc" && (kind === "lobby" || kind === "local")) await ensurePeCred();
-  // 注意：这里要传「完整凭据」（含 peToken），通道选择交给 resolveLobbyAddress/enterPeRoom
-  const lobbyCred =
-    channel === "pc" ? { userId: baseCred.userId, token: baseCred.token } : baseCred;
+  if (kind === "lobby" || kind === "local") await ensurePeCred();
+  // 传「完整凭据」（含 peToken）；通道选择交给 resolveLobbyAddress/enterPeRoom（只会选 PE）
+  const lobbyCred = baseCred;
 
   if (kind === "local") {
     const room = String(body?.localRoom ?? cfg.localRoom ?? keyword ?? "").trim();
@@ -1824,7 +1845,11 @@ async function startNetease(body: any): Promise<{ ok: boolean; error?: string; m
    * PE 账号，`LaunchProgram` 再从 `Account` 取 UserID/Token，并加 `--g79`）。
    * 租赁服/山头服仍用 PC 登录态（它们本来就是 x19 那套接口）。
    */
-  const usePeForLaunch = (room.kind === "lobby" || room.kind === "local") && hasPeSession(credOf(cred));
+  const needPe = room.kind === "lobby" || room.kind === "local";
+  if (needPe && !hasPeSession(credOf(cred))) {
+    return { ok: false, error: "联机大厅/本地联机需要 PE 通道登录态：请用「PE 模式」重新登录（当前设置为只走 PE）" };
+  }
+  const usePeForLaunch = needPe;
   const launchCred = usePeForLaunch
     ? peCredential(credOf(cred))
     : { userId: cred.entityId, token: cred.token };

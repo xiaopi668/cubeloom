@@ -41,7 +41,10 @@ import {
   x19Post,
 } from "../src/netease-room";
 
-const CRED = { userId: "123456789", token: "abcdef0123456789" };
+/** 旧 PC 登录态（只用于验证「不再回退 PC」） */
+const PC_CRED = { userId: "123456789", token: "abcdef0123456789" };
+/** 只走 PE 模式后的默认凭据：带 PE entity/token */
+const CRED = { ...PC_CRED, peUserId: "3102995735", peToken: "pe-token-1234" };
 
 test("MD5Token = Base64(MD5(token))（引擎 --MD5Token 参数）", () => {
   // 向量来自 Go：base64(md5("abc"))
@@ -228,7 +231,7 @@ test("联机大厅：搜索字段与签名，进房→取地址→退房的顺�
   });
   const game = calls.find((c) => c.url.endsWith("/online-lobby-game-enter"))!;
   assert.equal(game.body, "");
-  assert.equal(game.token, dynamicToken("/online-lobby-game-enter", "", CRED.token));
+  assert.equal(game.token, dynamicToken("/online-lobby-game-enter", "", CRED.peToken));
   await new Promise((r) => setTimeout(r, 20));
   assert.ok(calls.some((c) => c.url.endsWith("/leave-room")), "拿到地址后应释放房间席位");
 });
@@ -451,18 +454,12 @@ test("联机大厅：组件 ID 回退顺序 res_id → 数字房间号 → entit
 });
 
 test("PE 通道凭据：有 peToken 用 PE 账号，没有就退回 PC", () => {
-  assert.deepEqual(peCredential(CRED), CRED);
-  assert.deepEqual(peCredential({ ...CRED, peUserId: "987654321", peToken: "pe-token" }), {
-    userId: "987654321",
-    token: "pe-token",
-  });
-  // 只有 peUserId 没有 token 时不能切成半套凭据
-  assert.deepEqual(peCredential({ ...CRED, peUserId: "987654321" }), CRED);
-  // pe_entity_id=0 是 PE 认证失败留下的残渣：不能拿它配 PE token 去请求
-  assert.deepEqual(peCredential({ ...CRED, peUserId: "0", peToken: "pe-token" }), CRED);
-  assert.deepEqual(peCredential({ ...CRED, peUserId: "", peToken: "pe-token" }), CRED);
-  assert.equal(hasPeSession({ ...CRED, peUserId: "0", peToken: "pe-token" }), false);
-  assert.equal(hasPeSession({ ...CRED, peUserId: "3102995735", peToken: "pe-token" }), true);
+  // 有 PE token：切成 PE entity + PE token
+  assert.deepEqual(peCredential(CRED), { userId: "3102995735", token: "pe-token-1234" });
+  // 没有 PE token：原样退回 PC 凭据
+  assert.deepEqual(peCredential(PC_CRED), PC_CRED);
+  // 只有 peUserId 没有 peToken：不能切半套
+  assert.deepEqual(peCredential({ ...PC_CRED, peUserId: "3102995735" }), { userId: PC_CRED.userId, token: PC_CRED.token });
 });
 
 test("PE 登录态：购买与进房都用 PE 通道的 user-id / user-token", async () => {
@@ -500,16 +497,11 @@ test("PE 登录态：购买与进房都用 PE 通道的 user-id / user-token", a
   assert.equal(game.headers["user-id"], "987654321");
 });
 
-test("联机大厅：没有 PE token 时退回 PC 通道（老账号）", async () => {
-  const calls: Array<{ url: string; headers: Record<string, string> }> = [];
-  const fakeFetch = (async (url: string, init: any) => {
-    calls.push({ url, headers: init.headers as Record<string, string> });
-    if (url.endsWith("/online-lobby-room-enter")) return new Response(JSON.stringify({ code: 0 }), { status: 200 });
-    if (url.endsWith("/online-lobby-game-enter")) {
-      return new Response(JSON.stringify({ code: 0, entity: { server_host: "h", server_port: 1 } }), { status: 200 });
-    }
-    if (url.endsWith("/leave-room")) return new Response(JSON.stringify({ code: 0 }), { status: 200 });
-    return new Response("{}", { status: 404 });
+test("联机大厅：没有 PE token 时明确报错（不再退回 PC）", async () => {
+  const calls: string[] = [];
+  const fakeFetch = (async (url: string) => {
+    calls.push(url);
+    return new Response(JSON.stringify({ code: 0 }), { status: 200 });
   }) as unknown as typeof fetch;
   const room = {
     entityId: "4691878942147351937",
@@ -521,29 +513,17 @@ test("联机大厅：没有 PE token 时退回 PC 通道（老账号）", async 
     lobbyManifestVersion: "mv",
     resId: "4659475350398889607",
   };
-  await resolveLobbyAddress(room, "", CRED, { fetchImpl: fakeFetch });
-  const enter = calls.find((c) => c.url.endsWith("/online-lobby-room-enter"))!;
-  assert.equal(enter.headers["user-id"], CRED.userId);
+  await assert.rejects(() => resolveLobbyAddress(room, "", PC_CRED, { fetchImpl: fakeFetch }), /PE 通道登录态/);
+  assert.equal(calls.filter((u) => u.endsWith("/online-lobby-room-enter")).length, 0, "不该再拿 PC 去打进房");
 });
 
-test("联机大厅：PE 回 501 后换 PC 通道再试一次，PC 通就拿 PC 的地址", async () => {
+test("联机大厅：PE 回 501 直接报错，不换 PC 通道", async () => {
   const calls: Array<{ url: string; headers: Record<string, string> }> = [];
   const fakeFetch = (async (url: string, init: any) => {
-    const userId = (init.headers as Record<string, string>)["user-id"];
     calls.push({ url, headers: init.headers as Record<string, string> });
     if (url.endsWith("/online-lobby-room-enter")) {
-      // PE（PE entity）没领这个专区 → 501；PC 通道通
-      return new Response(
-        JSON.stringify(userId === "987654321" ? { code: 501, message: "物品还未获得" } : { code: 0 }),
-        { status: 200 }
-      );
+      return new Response(JSON.stringify({ code: 501, message: "物品还未获得" }), { status: 200 });
     }
-    if (url.endsWith("/online-lobby-game-enter")) {
-      return new Response(JSON.stringify({ code: 0, entity: { server_host: "10.1.1.1", server_port: 20000 } }), {
-        status: 200,
-      });
-    }
-    if (url.endsWith("/leave-room")) return new Response(JSON.stringify({ code: 0 }), { status: 200 });
     return new Response("{}", { status: 404 });
   }) as unknown as typeof fetch;
   resetLobbyCooldown();
@@ -557,19 +537,13 @@ test("联机大厅：PE 回 501 后换 PC 通道再试一次，PC 通就拿 PC �
     lobbyManifestVersion: "",
     resId: "",
   };
-  const peCred = { ...CRED, peUserId: "987654321", peToken: "pe-token-1234" };
-  const address = await resolveLobbyAddress(room, "", peCred, { fetchImpl: fakeFetch });
-  assert.deepEqual(address, { host: "10.1.1.1", port: "20000" });
+  await assert.rejects(() => resolveLobbyAddress(room, "", CRED, { fetchImpl: fakeFetch }), /501|物品还未获得/);
   const enters = calls.filter((c) => c.url.endsWith("/online-lobby-room-enter"));
-  assert.equal(enters.length, 2, "PE 501 之后应该用 PC 再试一次");
-  assert.equal(enters[0].headers["user-id"], "987654321");
-  assert.equal(enters[1].headers["user-id"], CRED.userId);
-  // 取地址用的是成功那一套（PC）
-  const game = calls.find((c) => c.url.endsWith("/online-lobby-game-enter"))!;
-  assert.equal(game.headers["user-id"], CRED.userId);
+  assert.equal(enters.length, 1, "只该打一次 PE 进房");
+  assert.equal(enters[0].headers["user-id"], CRED.peUserId);
 });
 
-test("联机大厅：PE 购买接口参数错误时回退 PC 购买接口", async () => {
+test("联机大厅：PE 购买参数错误时不再回退 PC", async () => {
   const calls: Array<{ url: string; body: string }> = [];
   const fakeFetch = (async (url: string, init: any) => {
     calls.push({ url, body: init.body });
@@ -580,23 +554,23 @@ test("联机大厅：PE 购买接口参数错误时回退 PC 购买接口", asyn
     return new Response("{}", { status: 404 });
   }) as unknown as typeof fetch;
 
-  await purchasePeRoomComponent("4674293883787290", CRED, { fetchImpl: fakeFetch });
-  assert.ok(calls.some((c) => c.url.endsWith("/pe-purchase-item/")));
-  const pc = calls.find((c) => c.url.endsWith("/user-item-purchase"))!;
-  assert.match(pc.url, /x19apigatewayobt\.nie\.netease\.com/);
-  assert.equal(JSON.parse(pc.body).item_id, "4674293883787290");
-  assert.equal(JSON.parse(pc.body).user_id, CRED.userId);
+  await assert.rejects(
+    () => purchasePeRoomComponent("4674293883787290", CRED, { fetchImpl: fakeFetch }),
+    /参数错误/
+  );
+  assert.ok(!calls.some((c) => c.url.endsWith("/user-item-purchase")), "不该再打 PC 购买接口");
 });
 
-test("联机大厅：领取组件按 res_id 优先，PC 接口先试", async () => {
+test("联机大厅：领取组件按 res_id 优先，PE 接口一次成功", async () => {
+  resetLobbyCooldown();
   const calls: Array<{ url: string; body: string }> = [];
   const fakeFetch = (async (url: string, init: any) => {
-    calls.push({ url, body: init.body });
-    if (url.endsWith("/user-item-purchase")) {
+    calls.push({ url, body: String(init.body ?? "") });
+    if (url.endsWith("/pe-purchase-item/")) {
       const id = JSON.parse(init.body).item_id;
-      // 只有真正的 res_id 能领到；房间号一定失败
+      // 只有真正的 res_id 能领到；房间号一定「目标找不到」
       return new Response(
-        JSON.stringify(String(id) === "4674293883787290" ? { code: 0 } : { code: 404, message: "目标找不到" }),
+        JSON.stringify(String(id) === "4674293883787290" ? { code: 0 } : { code: 16, message: "目标找不到" }),
         { status: 200 }
       );
     }
@@ -615,9 +589,11 @@ test("联机大厅：领取组件按 res_id 优先，PC 接口先试", async () 
   const used = await purchaseLobbyComponent(room, CRED, { fetchImpl: fakeFetch });
   assert.equal(used, "4674293883787290");
   assert.equal(JSON.parse(calls[0].body).item_id, "4674293883787290");
-  assert.match(calls[0].url, /x19apigatewayobt\.nie\.netease\.com/);
+  assert.equal(calls[0].url, "https://g79apigatewayobt.minecraft.cn/pe-purchase-item/");
   // 房间号不是组件 ID：成功领到之后不该再拿它去打接口
-  assert.ok(!calls.some((c) => String(JSON.parse(c.body).item_id) === "56320"));
+  assert.ok(!calls.some((c) => String(JSON.parse(c.body || "{}").item_id) === "56320"));
+  assert.ok(!calls.some((c) => c.url.endsWith("/user-item-purchase")), "不该再打 PC 购买接口");
+  resetLobbyCooldown();
 });
 
 test("PE 回「另一处登录」= PE token 被顶掉：只打一次 PE 并抛出可识别的失效错误", async () => {
@@ -652,26 +628,23 @@ test("PE 回「另一处登录」= PE token 被顶掉：只打一次 PE 并抛�
   assert.equal(calls.filter((c) => c.url.endsWith("/user-item-purchase")).length, 0);
 });
 
-test("手动领取：先走 PE 商城（联机专区是 PE 商品），PC 只是退路", async () => {
-  const calls: Array<{ url: string; body: string }> = [];
-  const fakeFetch = (async (url: string, init: any) => {
-    calls.push({ url, body: init.body });
-    if (url.endsWith("/user-item-purchase")) {
-      return new Response(JSON.stringify({ code: 404, message: "目标找不到" }), { status: 200 });
-    }
-    if (url.endsWith("/pe-purchase-item/")) return new Response(JSON.stringify({ code: 0 }), { status: 200 });
-    return new Response("{}", { status: 404 });
+test("手动领取：没有 PE 登录态直接报错，一个购买请求都不打", async () => {
+  resetLobbyCooldown();
+  const calls: string[] = [];
+  const fakeFetch = (async (url: string) => {
+    calls.push(url);
+    return new Response(JSON.stringify({ code: 0 }), { status: 200 });
   }) as unknown as typeof fetch;
-  resetLobbyCooldown();
-  // 没有 PE token 时只打 PC 商城：PE 接口没有 PE token 一定回「参数错误」，白打一次没意义
   await assert.rejects(
-    () => purchaseComponentManually("4670652341704101578", CRED, { fetchImpl: fakeFetch }),
-    /PC 商城目标找不到/
+    () => purchaseComponentManually("4670652341704101578", PC_CRED, { fetchImpl: fakeFetch }),
+    /PE 通道登录态|只走 PE/
   );
-  resetLobbyCooldown();
-  assert.equal(JSON.parse(calls[0].body).item_id, "4670652341704101578");
+  assert.equal(calls.length, 0, "没有 PE token 时不该发购买请求");
+  // 有 PE 登录态：只打一次 PE 商城就成功，不再碰 PC
+  const out = await purchaseComponentManually("4670652341704101578", CRED, { fetchImpl: fakeFetch });
+  assert.deepEqual(out, { channel: "pe", itemId: "4670652341704101578", alreadyOwned: false });
   assert.equal(calls.length, 1);
-  assert.ok(!calls.some((c) => c.url.endsWith("/pe-purchase-item/")));
+  assert.ok(calls[0].endsWith("/pe-purchase-item/"));
 });
 
 test("联机大厅：快速匹配过于频繁时进入冷却，不继续打接口", async () => {
@@ -704,9 +677,6 @@ test("购买接口频繁后进入独立冷却，不再打购买接口", async ()
   const fakeFetch = (async (url: string) => {
     calls++;
     if (url.endsWith("/pe-purchase-item/")) {
-      return new Response(JSON.stringify({ code: 400, message: "参数错误" }), { status: 200 });
-    }
-    if (url.endsWith("/user-item-purchase")) {
       return new Response(JSON.stringify({ code: 429, message: "购买太频繁，请稍后再试" }), { status: 200 });
     }
     return new Response("{}", { status: 404 });
@@ -725,6 +695,25 @@ test("购买接口频繁后进入独立冷却，不再打购买接口", async ()
   const before = calls;
   await assert.rejects(() => purchaseLobbyComponent(room, CRED, { fetchImpl: fakeFetch }), /购买接口被限流/);
   assert.equal(calls, before, "购买冷却期内不应再请求");
+  resetLobbyCooldown();
+});
+
+test("手动领取被限流时也落冷却（面板连点不会一直打接口）", async () => {
+  resetLobbyCooldown();
+  let calls = 0;
+  const fakeFetch = (async () => {
+    calls++;
+    return new Response(JSON.stringify({ code: 429, message: "购买太频繁，请稍后再试" }), { status: 200 });
+  }) as unknown as typeof fetch;
+  await assert.rejects(
+    () => purchaseComponentManually("4659475350398889607", CRED, { fetchImpl: fakeFetch }),
+    /频繁/
+  );
+  await assert.rejects(
+    () => purchaseComponentManually("4659475350398889607", CRED, { fetchImpl: fakeFetch }),
+    /购买接口被限流/
+  );
+  assert.equal(calls, 1, "冷却期内不该再发请求");
   resetLobbyCooldown();
 });
 
@@ -805,37 +794,37 @@ test("手动领取：502「物品已经获得」等价成功，不再换通道�
   assert.equal(calls.length, 1);
 });
 
-test("手动领取：PE 回 16「目标找不到」才换 PC 商城，各打一次", async () => {
+test("手动领取：PE 回 16「目标找不到」直接报错，不换 PC 商城", async () => {
   resetLobbyCooldown();
   const calls: string[] = [];
   const fakeFetch = (async (url: string) => {
     calls.push(url);
-    if (url.endsWith("/pe-purchase-item/")) {
-      return new Response(JSON.stringify({ code: 16, message: "目标找不到" }), { status: 200 });
-    }
-    return new Response(JSON.stringify({ code: 0 }), { status: 200 });
+    return new Response(JSON.stringify({ code: 16, message: "目标找不到" }), { status: 200 });
   }) as unknown as typeof fetch;
-  const peCred = { ...CRED, peUserId: "3102995735", peToken: "pe-token-1234" };
-  const out = await purchaseComponentManually("4659475350398889607", peCred, { fetchImpl: fakeFetch });
-  assert.equal(out.channel, "pc");
-  assert.equal(calls.length, 2);
+  await assert.rejects(
+    () => purchaseComponentManually("4659475350398889607", CRED, { fetchImpl: fakeFetch }),
+    /PE 商城目标找不到/
+  );
+  assert.equal(calls.length, 1, "只该打一次 PE 购买接口");
   assert.ok(calls[0].endsWith("/pe-purchase-item/"));
-  assert.ok(calls[1].endsWith("/user-item-purchase"));
+  assert.ok(!calls.some((u) => u.endsWith("/user-item-purchase")), "不该再打 PC 购买接口");
 });
 
-test("手动领取：两个通道都「目标找不到」时报错带出两个通道的原因", async () => {
+test("手动领取：目标找不到时报错只带 PE 商城的原因", async () => {
   resetLobbyCooldown();
+  const calls: string[] = [];
   const fakeFetch = (async (url: string) => {
+    calls.push(url);
     if (url.endsWith("/pe-purchase-item/") || url.endsWith("/user-item-purchase")) {
       return new Response(JSON.stringify({ code: 16, message: "目标找不到" }), { status: 200 });
     }
     return new Response("{}", { status: 404 });
   }) as unknown as typeof fetch;
-  const peCred = { ...CRED, peUserId: "3102995735", peToken: "pe-token-1234" };
   await assert.rejects(
-    () => purchaseComponentManually("72563", peCred, { fetchImpl: fakeFetch }),
-    /PE 商城目标找不到；PC 商城目标找不到/
+    () => purchaseComponentManually("72563", CRED, { fetchImpl: fakeFetch }),
+    /PE 商城目标找不到/
   );
+  assert.equal(calls.filter((u) => u.endsWith("/user-item-purchase")).length, 0);
 });
 
 test("错误分类：16=没这个商品，502=已拥有，「另一处登录」=PE token 失效", () => {
@@ -846,15 +835,14 @@ test("错误分类：16=没这个商品，502=已拥有，「另一处登录」=
   assert.ok(!isPeSessionStaleError(new Error("物品还未获得")));
 });
 
-test("通道顺序：有 PE token 先 PE，没有就只用 PC", () => {
-  assert.deepEqual(lobbyChannelOrder(CRED), ["pc"]);
-  const peCred = { ...CRED, peUserId: "3102995735", peToken: "pe-token-1234" };
-  assert.deepEqual(lobbyChannelOrder(peCred), ["pe", "pc"]);
-  assert.deepEqual(credForLobbyChannel(peCred, "pe"), { userId: "3102995735", token: "pe-token-1234" });
-  assert.deepEqual(credForLobbyChannel(peCred, "pc"), { userId: CRED.userId, token: CRED.token });
+test("通道顺序：只走 PE，没有 PE token 就没有通道", () => {
+  assert.deepEqual(lobbyChannelOrder(PC_CRED), []);
+  assert.deepEqual(lobbyChannelOrder(CRED), ["pe"]);
+  assert.deepEqual(credForLobbyChannel(CRED, "pe"), { userId: "3102995735", token: "pe-token-1234" });
+  assert.deepEqual(credForLobbyChannel(PC_CRED, "pc"), { userId: PC_CRED.userId, token: PC_CRED.token });
 });
 
-test("联机大厅：两个通道都 501 时才报 501，且不偷偷取地址", async () => {
+test("联机大厅：PE 回 501 时报出组件 ID，且不偷偷取地址", async () => {
   const calls: string[] = [];
   const fakeFetch = (async (url: string) => {
     calls.push(url);
@@ -876,7 +864,7 @@ test("联机大厅：两个通道都 501 时才报 501，且不偷偷取地址",
   };
   const peCred = { ...CRED, peUserId: "3102995735", peToken: "pe-token-1234" };
   await assert.rejects(() => resolveLobbyAddress(room, "", peCred, { fetchImpl: fakeFetch }), /组件 ID：4659475350398889607/);
-  assert.equal(calls.filter((u) => u.endsWith("/online-lobby-room-enter")).length, 2);
+  assert.equal(calls.filter((u) => u.endsWith("/online-lobby-room-enter")).length, 1);
   assert.equal(calls.filter((u) => u.endsWith("/online-lobby-game-enter")).length, 0);
 });
 

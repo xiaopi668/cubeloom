@@ -332,7 +332,7 @@ Cubeloom **不会自动购买**，只把组件 ID 报出来：
 点 **「领取组件」** 之后依次做三件事（一次点击最多产生一个购买请求）：
 
 1. 查 `/item-channel/query/search-item-channel-list-by-id`（`channel_id=5`）的 `buy_state`，**已经拥有就跳过下单**；
-2. 走 PE 商城 `/pe-purchase-item/`：默认 **Crow-Brother-Ads 形状 + `g79apigatewayobt`**（`item_id`/`buy_path` 顶层，`item_id` 必须是 JSON 字符串），参数错误再退 VQ 形状 + `g79mclobt`；`code=16 目标找不到` 才换 PC 商城，`502 物品已经获得` 按成功处理；
+2. 走 PE 商城 `/pe-purchase-item/`：默认 **Crow-Brother-Ads 形状 + `g79apigatewayobt`**（`item_id`/`buy_path` 顶层，`item_id` 必须是 JSON 字符串），参数错误再退 VQ 形状 + `g79mclobt`；`code=16 目标找不到` 直接报错（不再回退 PC 商城），`502 物品已经获得` 按成功处理；
 3. 自动重试**一次**进房，成功就把 `host:port` 显示出来。
 
 PE token 相关：
@@ -340,8 +340,9 @@ PE token 相关：
 - 每次 `/pe-authentication` 成功，同账号**之前**的 PE token 立即作废，再用就回 `您的帐号在另一处登录`（不是手机抢会话）；
 - `session.json` 里记 `peTokenAt`，超过 30 分钟先刷新；撞上「另一处登录」会用 sauth 重登一次（同时换新 x19 + PE）再重试一次；
 - PE 登录有频控，失败后 `auth-cooldown.json` 记 20 分钟冷却，重启也不重置；引擎运行期间不主动刷新。
+- 联机大厅/本地联机进房、组件领取**只走 PE**：没有 PE token 时接口会直接回「当前账号没有 PE 通道登录态」，在账号卡片点「PE 通道登录」后重试即可；不再回退 PC 通道（PC 凭据进同一个房间仍然 501）。
 
-> 账号卡片的 `同时登录 PE 通道` 默认关闭；联机大厅/本地联机需要 PE 时会自动用 sauth 补一次。
+> 账号卡片的 `PE（基岩版）通道` 固定勾选（不可取消）：登录时一并拿 PE token，拿不到就算这次登录失败（面板会显示 `PE 通道认证失败：…`）。联机大厅/本地联机与组件领取只走 PE，不再回退 PC。
 > 手动兜底：点「PE 通道登录」。
 
 ### 使用
@@ -378,7 +379,7 @@ PE token 相关：
 | --- | --- |
 | 提示「缺少登录助手」 | 跑 `npm run build:x19login`；打包版应自带 `server/x19login[.exe]` |
 | `登录态已失效：请先登录` | 面板重新登录，或「导入登录态」 |
-| `您的帐号在另一处登录` | 同账号 PC/PE 会话互斥：取消勾选 PE 通道，或先退出手机上的游戏 |
+| `您的帐号在另一处登录` | 手里的 PE token 已被下一次 PE 登录顶掉：点「刷新」/「PE 通道登录」重拿一套，或先退出手机上正在玩的游戏 |
 | `操作过于频繁` | 网易登录频控：等 20 分钟（`netease-bot/auth-cooldown.json`） |
 | `购买太频繁` | 组件购买冷却 30 分钟（`netease-bot/purchase-cooldown.json`） |
 | `物品已经获得`（`code=502`） | 组件本来就在你名下，按成功处理 |

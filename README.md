@@ -242,7 +242,7 @@ npm run admin                 # 2. 打开面板 →「网易版」页
 >
 > **组件是手动领取的**（进房流程不会自动购买）。报错里会给出组件 ID：联机大厅是房间列表里的 `res_id`（例如 `4659475350398889607`），本地联机通常是房间号（`501` 响应里的 `entity` 是 `null`，不带组件 ID）。把它填到「组件 ID」后点 **「领取组件」**：
 >
-> 具体做了什么：① 先查 `/item-channel/query/search-item-channel-list-by-id`（`channel_id=5`）的 `buy_state`，**已经拥有就跳过下单**；② 走 PE 商城 `/pe-purchase-item/`，默认用 **Crow-Brother-Ads** 的请求形状 + `g79apigatewayobt.minecraft.cn`（`item_id`/`buy_path` 都在顶层，`item_id` 必须是 JSON 字符串），被判「参数错误」再退 VQ 形状 + `g79mclobt.minecraft.cn`；`code=16 目标找不到` 才换 PC 商城、`502 物品已经获得` 按成功处理；③ 领完自动重试**一次**进房，成功就把 `host:port` 直接显示出来（不会重复下单）。
+> 具体做了什么：① 先查 `/item-channel/query/search-item-channel-list-by-id`（`channel_id=5`）的 `buy_state`，**已经拥有就跳过下单**；② 走 PE 商城 `/pe-purchase-item/`，默认用 **Crow-Brother-Ads** 的请求形状 + `g79apigatewayobt.minecraft.cn`（`item_id`/`buy_path` 都在顶层，`item_id` 必须是 JSON 字符串），被判「参数错误」再退 VQ 形状 + `g79mclobt.minecraft.cn`；`code=16 目标找不到` 直接报错（PC 商城不卖联机专区商品，这里不再回退 PC）、`502 物品已经获得` 按成功处理；③ 领完自动重试**一次**进房，成功就把 `host:port` 直接显示出来（不会重复下单）。
 >
 > **「您的帐号在另一处登录」是什么**：不是手机抢了会话，而是**手里的 PE token 已经被下一次 `/pe-authentication` 顶掉**——网易每成功登录一次 PE，同账号之前的 PE token 立刻作废。Cubeloom 的处理：把 `peTokenAt` 存进 `session.json`；领组件/进房前 token 超过 30 分钟先刷新；真撞上就用 sauth 重登一次（同时换新 x19 + PE）再重试一次。
 >
@@ -560,7 +560,7 @@ tsconfig.json        类型检查配置（npm run typecheck）
 - 限速/体积可调：`FB_FILL_MAX`（WS 版）、`FB_NETEASE_FILL_MAX`（网易版），设成 `1` 退回逐块 `setblock`
 - 网易登录助手内的 mpay 实现来自 [NeteaseLogin](https://github.com/DHY0627/NeteaseLogin)（MIT），已随仓库 vendor
 - 管理面板为单实例本地工具，没有账户体系；若要多人使用请自行加反代与访问控制
-- 网易同一账号的 PC 会话与 PE 会话互斥：面板「同时登录 PE 通道」默认关闭，需要领 PE 商城组件时再手动开
+- 网易同一账号的 PC 会话与 PE 会话互斥：面板的 PE 通道复选框固定勾选、不可取消（登录时就拿 PE token，失败即登录失败）；联机大厅/本地联机与组件领取**只走 PE**，没有 PE 登录态会直接报错提示重新用 PE 模式登录，不再偷偷回退 PC 通道
 - `.vt` 的告示牌文字、BDX 的命令方块内容尚未还原；`.schem` 等 Java 投影只还原方块 ID
 - 组件领取必须走 PE 通道（联机专区是 PE 商城商品，归属记在 PE entity 上）；PE 登录有频控，短时间反复「领取组件」会被网易按「操作过于频繁」拦住，等 20 分钟即可
 - 联机大厅/本地联机启动引擎时用的是 PE 的 `--UserID/--MD5Token`；这条路径的进服实测还缺一个真实开着的房间（HTTP 层已验证能拿到地址）

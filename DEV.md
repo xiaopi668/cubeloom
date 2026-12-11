@@ -190,5 +190,7 @@ git push gitea "refs/heads/*:refs/heads/*" && git push gitea --tags
 - **方块状态**：解析与命令已保留 states（楼梯朝向/含水等），回读也带状态；Java 状态属性→基岩状态的翻译仍未做
 - **落块层逐块发 `setblock`**：大结构命令量 = 方块数；合并成 `fill` 会改变与服务器交互的节奏，属于待评估优化
 - **类型检查已进 CI**：`tsconfig.json` + `npm run typecheck`（strictNullChecks）；但还没有 lint
-- **网易 PC/PE 会话互斥**：同一账号同时拿两套 token 会被判「您的帐号在另一处登录」，所以 PE 通道默认关闭，
-  只有需要 PE 商城接口（组件领取）时才手动开；`purchaseComponentManually()` 的顺序固定为 PC → PE，PE 冲突后 5 分钟内不再重试
+- **网易 PC/PE 会话互斥**：每次 `/pe-authentication` 成功都会顶掉同账号之前的 PE token（旧 token 再回「您的帐号在另一处登录」），
+  还会把 x19 会话挤掉。现在登录**必须拿 PE token**，联机大厅/本地联机与组件领取**只走 PE**，不再回退 PC
+  （`lobbyChannelOrder()` 只返回 `["pe"]`，没有 PE 就抛 `pe-required`；`purchaseComponentManually()` 只打 PE 商城）。
+  `purchasePeRoomComponent({ pcFallback: true })` 保留但当前调用方都显式传 `false`

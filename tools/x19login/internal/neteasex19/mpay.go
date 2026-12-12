@@ -239,7 +239,7 @@ func (c *MPayClient) postForm(ctx context.Context, path string, values url.Value
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, err
+		return nil, dnsFriendlyError(err)
 	}
 	defer resp.Body.Close()
 

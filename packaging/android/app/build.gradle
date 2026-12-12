@@ -9,8 +9,8 @@ android {
         applicationId 'io.github.cubeloom'
         minSdk 24
         targetSdk 36
-        versionCode 45
-        versionName '0.2.11'
+        versionCode 46
+        versionName '0.2.12'
 
         ndk {
             // 真机主要 arm64；x86_64 给模拟器

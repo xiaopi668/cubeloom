@@ -305,7 +305,8 @@ Cubeloom 把算好的原版指令通过 TCP 事件桥交给 NTvector 机器人�
 ### 账号与房间
 
 1. 账号卡片填 **网易邮箱 / 手机号 + 密码** →「登录」（风控要求时按提示填短信验证码或发上行短信）；
-   也可以展开「4399 账号 / Cookie 登录」：4399 账号密码登录（可能要验证码），或直接粘贴 4399 cookie / 网易 sauth JSON；
+   也可以展开「4399 账号 / Cookie 登录」：4399 账号密码登录（可能要验证码），或直接粘贴 4399 cookie / 网易 sauth JSON。
+   cookie 支持三种写法：浏览器里的 `Uauth=…; Puser=…`、导出脚本的 JSON（`{"Uauth":…,"Puser":…,"udid":…,"deviceid":…}`）、以及被二次转义过的 JSON（`{\"Uauth\":…}`）。
    登录成功后 token 存 `netease-bot/session.json`（0600），重启自动恢复。
 2. 选房间类型：
 
@@ -380,6 +381,7 @@ PE token 相关：
 | 提示「缺少登录助手」 | 跑 `npm run build:x19login`；打包版应自带 `server/x19login[.exe]` |
 | `登录态已失效：请先登录` | 面板重新登录，或「导入登录态」 |
 | `您的帐号在另一处登录` | 手里的 PE token 已被下一次 PE 登录顶掉：点「刷新」/「PE 通道登录」重拿一套，或先退出手机上正在玩的游戏 |
+| `dial tcp: lookup …: no such host` | 本机/手机解析不了网易登录域名（`mgbsdk.matrix.netease.com`）。0.2.12 起助手会用公共 DNS + DoH 兜底；仍失败就换 Wi-Fi/移动网络，或关掉系统「私人 DNS」再试 |
 | `操作过于频繁` | 网易登录频控：等 20 分钟（`netease-bot/auth-cooldown.json`） |
 | `购买太频繁` | 组件购买冷却 30 分钟（`netease-bot/purchase-cooldown.json`） |
 | `物品已经获得`（`code=502`） | 组件本来就在你名下，按成功处理 |

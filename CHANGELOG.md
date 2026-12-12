@@ -3,6 +3,16 @@
 版本号在 `package.json`（`version`）和 `packaging/android/app/build.gradle`（`versionName` / `versionCode`）两处同步。
 0.1.6 之前有 git tag（`v0.1.2` … `v0.1.6`）；之后按功能批次归纳，逐条提交见 GitHub 提交历史。
 
+## 0.2.12
+
+**修复「`dial tcp: lookup mgbsdk.matrix.netease.com: no such host`」**（4399 cookie / sauth 登录第一步就挂）
+
+- 登录助手（Go）的 HTTP Transport 加了 DNS 兜底：系统解析失败时先直连公共 DNS（223.5.5.5 / 119.29.29.29 / 1.1.1.1 / 8.8.8.8），再退 DoH（IP 直连，不需要先解析域名），结果缓存 5 分钟；TLS 的 SNI/Host 仍是原域名，对上层透明
+- Android 端在启动 Node 前 `setenv("GODEBUG", "netdns=cgo")`：Go 的纯 Go 解析器只读 `/etc/resolv.conf`（Android 没有这个文件），强制走 cgo → bionic → netd，系统「私人 DNS/DoT」也能生效
+- 解析仍然失败时，报错改成可照做的提示：「当前网络解析不了网易登录域名（DNS 不通）…换 Wi-Fi/移动网络，或关掉系统「私人 DNS」后重试」
+- 4399 cookie 输入归一化：支持 `Uauth=..; Puser=..`、导出脚本的 JSON（`{"Uauth":..,"Puser":..,"udid":..,"deviceid":..}`）、**被二次转义的 JSON**（`{\"Uauth\":\"..\"}`，粘贴板里很常见）、整段 URL 编码，以及把整条 cookie 塞在 `cookie` 字段里的导出格式；JSON 里的 `udid`/`deviceid` 会一起带上
+- 版本 0.2.12（versionCode 46）
+
 ## 0.2.11
 
 - 面板「同时登录 PE（基岩版）通道」改为**默认勾选**：登录时就用同一份 sauth 拿 PE token，领联机专区组件/进联机大厅可直接用

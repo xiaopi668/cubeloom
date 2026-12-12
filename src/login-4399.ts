@@ -49,6 +49,60 @@ export function parse4399Cookie(input: string): Record<string, string> {
   return out;
 }
 
+/**
+ * 4399 cookie 输入归一化。
+ *
+ * 用户贴进来的东西有好几种来源，都得认：
+ *   · 浏览器 DevTools 里 `Uauth=...; Puser=...`；
+ *   · 某个导出脚本吐的 JSON：`{"Uauth":"...","Puser":"...","udid":"...","deviceid":"..."}`；
+ *   · 上面那种 JSON 被二次转义过（`{\"Uauth\":\"...\"}`，粘贴板里很常见）；
+ *   · 整段 URL 编码过（`Uauth%3D...%3BPuser%3D...`）。
+ * udid/deviceid 一起带过来时优先用用户的：4399 侧会拿它绑会话。
+ */
+export function normalize4399CookieInput(input: string): {
+  cookies: Record<string, string>;
+  udid?: string;
+  deviceid?: string;
+} {
+  let s = String(input ?? "").trim();
+  if (!s) return { cookies: {} };
+  // 整段 URL 编码（只解一次，避免把 cookie 值里的百分号吃了）
+  if (/%3D|%3B/i.test(s) && !/Uauth=/i.test(s)) {
+    try {
+      s = decodeURIComponent(s);
+    } catch {
+      /* 解不开就按原文处理 */
+    }
+  }
+  // 二次转义：{\"Uauth\":\"...\"} → {"Uauth":"..."}
+  if (s.includes('\\"')) s = s.replace(/\\"/g, '"');
+  // 整体被一对引号包住（复制 JSON.stringify 的结果）
+  const quoted = s.match(/^"([\s\S]*)"$/);
+  if (quoted) s = quoted[1];
+
+  if (s.startsWith("{")) {
+    try {
+      const obj = JSON.parse(s);
+      const cookies: Record<string, string> = {};
+      for (const [k, v] of Object.entries(obj || {})) {
+        if (v == null) continue;
+        if (typeof v === "string" || typeof v === "number") cookies[k] = String(v);
+      }
+      // 有些导出把整条 cookie 塞在 cookie / cookies 字段里
+      for (const key of ["cookie", "cookies", "Cookie"]) {
+        if (cookies[key]) {
+          Object.assign(cookies, parse4399Cookie(cookies[key]));
+          delete cookies[key];
+        }
+      }
+      return { cookies, udid: cookies.udid, deviceid: cookies.deviceid };
+    } catch {
+      /* 坏 JSON：按普通 cookie 串再试一次 */
+    }
+  }
+  return { cookies: parse4399Cookie(s) };
+}
+
 /** 判断这段文本像什么：网易 sauth JSON / 4399 cookie / 未知 */
 export function detectLoginInput(input: string): "sauth" | "cookie4399" | "empty" | "unknown" {
   const s = String(input || "").trim();
@@ -58,11 +112,10 @@ export function detectLoginInput(input: string): "sauth" | "cookie4399" | "empty
       const obj = JSON.parse(s);
       if (obj && (obj.sauth_json || obj.sdkuid || obj.gameid || obj.sessionid)) return "sauth";
     } catch {
-      return "unknown";
+      /* 转义过的 JSON 交给下面的归一化处理 */
     }
-    return "unknown";
   }
-  const cookies = parse4399Cookie(s);
+  const { cookies } = normalize4399CookieInput(s);
   if (cookies.Uauth || cookies.Puser) return "cookie4399";
   return "unknown";
 }
@@ -223,11 +276,19 @@ export async function login4399WithCookie(
   cookie: string,
   opts: { fetchImpl?: FetchLike; udid?: string; deviceid?: string } = {}
 ): Promise<SauthJson> {
-  const cookies = parse4399Cookie(cookie);
+  const parsed = normalize4399CookieInput(cookie);
+  const cookies = parsed.cookies;
   if (!cookies.Uauth || !cookies.Puser) {
-    throw new Error("4399 cookie 里缺少 Uauth / Puser（请从已登录 4399 的浏览器里复制完整 cookie）");
+    throw new Error(
+      "4399 cookie 里缺少 Uauth / Puser（请从已登录 4399 的浏览器里复制完整 cookie；" +
+        "只贴 JSON 时至少要有 Uauth 和 Puser 两个字段）"
+    );
   }
-  return complete4399Login(cookies, opts);
+  return complete4399Login(cookies, {
+    ...opts,
+    udid: opts.udid || parsed.udid,
+    deviceid: opts.deviceid || parsed.deviceid,
+  });
 }
 
 /** 第 3~5 步：checkKidLoginUserCookie → sdk/info → sauth */

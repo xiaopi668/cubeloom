@@ -57,6 +57,9 @@ public final class NodeRuntime {
         setenv("FB_NETEASE_BOT_DIR", root.getAbsolutePath() + "/netease-bot");
         setenv("FB_NETEASE_ENGINE", context.getApplicationInfo().nativeLibraryDir + "/libcubeloom_engine.so");
         setenv("FB_X19LOGIN", context.getApplicationInfo().nativeLibraryDir + "/libx19login.so");
+        // Go 助手默认走纯 Go 解析器（只读 /etc/resolv.conf，Android 上没有这个文件）：
+        // 强制用 cgo → bionic getaddrinfo → netd，这样私人 DNS/DoT 也能生效
+        setenv("GODEBUG", "netdns=cgo");
         setenv("VECTOR_PYTHON_HOME", engine.getAbsolutePath() + "/python312");
         setenv("VECTOR_SOURCE_DIR", engine.getAbsolutePath() + "/source");
         setenv("VECTOR_PLUGIN_DIR", engine.getAbsolutePath() + "/scripts");

@@ -166,7 +166,8 @@ func (o *Options) httpClient() (*http.Client, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &http.Client{Timeout: 30 * time.Second, Jar: jar}, nil
+		// Android 上 Go 的纯 Go 解析器读不到 /etc/resolv.conf，必须给 Transport 加兜底
+		return &http.Client{Timeout: 30 * time.Second, Jar: jar, Transport: resilientTransport()}, nil
 	}
 	if o.HTTPClient.Jar != nil {
 		return o.HTTPClient, nil
@@ -175,8 +176,12 @@ func (o *Options) httpClient() (*http.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	transport := o.HTTPClient.Transport
+	if transport == nil {
+		transport = resilientTransport()
+	}
 	return &http.Client{
-		Transport:     o.HTTPClient.Transport,
+		Transport:     transport,
 		Timeout:       o.HTTPClient.Timeout,
 		Jar:           jar,
 		CheckRedirect: o.HTTPClient.CheckRedirect,

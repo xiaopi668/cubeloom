@@ -136,7 +136,7 @@ func (c *X19Client) do(ctx context.Context, method, rawURL string, body []byte, 
 	}
 	resp, err := c.Client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, dnsFriendlyError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

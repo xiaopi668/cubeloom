@@ -225,7 +225,7 @@ npm run admin                 # 2. 打开面板 →「网易版」页
    |---|---|---|
    | 网易官服 | 网易邮箱 / 手机号 + 密码（或短信验证码） | 风控要求时按提示填短信验证码 / 发上行短信 |
    | 4399 渠道 | 展开「4399 账号 / Cookie 登录」，填 4399 账号 + 密码 | 需要验证码时面板会显示图片，填完再点一次「4399 登录」；登录成功后自动换算成网易 sauth（`login_channel=4399pc`） |
-   | Cookie | 同一区域粘贴 4399 cookie（`Uauth=…; Puser=…`）或网易 sauth JSON（`{"sauth_json":"…"}`） | 不用密码；cookie/sauth 等同于账号凭据，别外传 |
+   | Cookie | 同一区域粘贴 4399 cookie（`Uauth=…; Puser=…`）或网易 sauth JSON（`{"sauth_json":"…"}`） | 不用密码；cookie/sauth 等同于账号凭据，别外传。导出的 JSON（含被二次转义的 `{\"Uauth\":…}`）也能直接贴，会顺带用里面的 `udid`/`deviceid` |
 
    密码/账号只用于换 token，不写盘；4399 登录同样走 `tools/x19login`，拿到的是 x19 token。
 2. 选 **房间类型**，再填对应信息：

@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import {
   detectLoginInput,
   login4399WithCookie,
+  normalize4399CookieInput,
   parse4399Cookie,
   sdkLoginDataToSauth,
 } from "../src/login-4399";
@@ -30,6 +31,40 @@ test("输入类型识别：网易 sauth / 4399 cookie / 空 / 认不出", () => 
   assert.equal(detectLoginInput("Uauth=a; Puser=b"), "cookie4399");
   assert.equal(detectLoginInput("hello world"), "unknown");
   assert.equal(detectLoginInput("{bad json"), "unknown");
+});
+
+test("cookie 输入归一化：JSON / 二次转义 JSON / URL 编码 / cookie 字段都能认", () => {
+  // 浏览器里复制的普通 cookie 串
+  assert.deepEqual(normalize4399CookieInput("Uauth=a|b; Puser=p").cookies, { Uauth: "a|b", Puser: "p" });
+
+  // 导出脚本吐的 JSON（带 udid/deviceid）
+  const json = '{"Uauth":"1356|ab|44770||8f|8b|1798|4399","Puser":"1798355682","udid":"637ff7528e714546","deviceid":"50d6e30134253f08"}';
+  const fromJson = normalize4399CookieInput(json);
+  assert.equal(fromJson.cookies.Uauth, "1356|ab|44770||8f|8b|1798|4399");
+  assert.equal(fromJson.cookies.Puser, "1798355682");
+  assert.equal(fromJson.udid, "637ff7528e714546");
+  assert.equal(fromJson.deviceid, "50d6e30134253f08");
+
+  // 被二次转义过的 JSON（粘贴板/日志里很常见）
+  const escaped = '{\\"Uauth\\":\\"a|b\\",\\"Puser\\":\\"p\\"}';
+  assert.deepEqual(normalize4399CookieInput(escaped).cookies, { Uauth: "a|b", Puser: "p" });
+
+  // JSON.stringify 出来的整串（外面还带一层引号）
+  assert.deepEqual(normalize4399CookieInput(JSON.stringify("Uauth=a|b; Puser=p")).cookies, {
+    Uauth: "a|b",
+    Puser: "p",
+  });
+
+  // 整段 URL 编码
+  assert.deepEqual(normalize4399CookieInput("Uauth%3Da%7Cb%3BPuser%3Dp").cookies, { Uauth: "a|b", Puser: "p" });
+
+  // 整条 cookie 塞在 cookie 字段里
+  assert.deepEqual(normalize4399CookieInput('{"cookie":"Uauth=a|b; Puser=p"}').cookies, { Uauth: "a|b", Puser: "p" });
+});
+
+test("输入类型识别：转义过的 4399 JSON 也能认成 cookie", () => {
+  assert.equal(detectLoginInput('{\\"Uauth\\":\\"a|b\\",\\"Puser\\":\\"p\\"}'), "cookie4399");
+  assert.equal(detectLoginInput('{"Uauth":"a|b","Puser":"p"}'), "cookie4399");
 });
 
 test("sdk_login_data → sauth：渠道字段与 uid/token 映射正确", () => {

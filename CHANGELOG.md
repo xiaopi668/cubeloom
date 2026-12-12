@@ -3,6 +3,17 @@
 版本号在 `package.json`（`version`）和 `packaging/android/app/build.gradle`（`versionName` / `versionCode`）两处同步。
 0.1.6 之前有 git tag（`v0.1.2` … `v0.1.6`）；之后按功能批次归纳，逐条提交见 GitHub 提交历史。
 
+## 0.2.13
+
+**修复「4399 / sauth 登录成功但报 `PE 通道认证失败：没有返回 pe_token`」**
+
+- `finishLoginWithSauth`（4399 登录、cookie/sauth 登录共用）调助手时写死了 `pe:false`，助手因此从不做 PE 认证；
+  改为 `pe:true`，与密码登录一致
+- 顺带修好这条路径的凭据落盘：以前成功后把 `peToken/peEntityId` 存成空（即使拿到了 PE token），
+  现在写入 `peToken/peEntityId/peTokenAt`，登录后能直接进联机大厅、领组件
+- 密码登录路径补 `peTokenAt`（之前少了这个，PE token 30 分钟保鲜判断会退化）
+- 版本 0.2.13（versionCode 47）
+
 ## 0.2.12
 
 **修复「`dial tcp: lookup mgbsdk.matrix.netease.com: no such host`」**（4399 cookie / sauth 登录第一步就挂）

@@ -1514,6 +1514,7 @@ function startX19Login(input: any) {
       token: state.token,
       peEntityId: state.peEntityId,
       peToken: state.peToken,
+      peTokenAt: Date.now(),
       at: Date.now(),
       expiresAt: Date.now() + X19_TOKEN_TTL,
     };
@@ -1546,7 +1547,9 @@ async function finishLoginWithSauth(
   }
   log(`发起 ${sourceLabel} 登录（sauth → x19 助手）…`);
   const session = new X19LoginSession(
-    { mode: "sauth", sauth: sauthText, pe: false, emitSauth: true },
+    // 只走 PE：sauth 登录也必须顺带拿 PE token（之前这里是 pe:false，导致 4399/sauth 登录
+    // 全部卡在「没有返回 pe_token」）
+    { mode: "sauth", sauth: sauthText, pe: true, emitSauth: true },
     { onLog: (line) => log(line), timeoutMs: 120_000 }
   );
   const state = await session.wait(125_000);
@@ -1563,9 +1566,9 @@ async function finishLoginWithSauth(
     entityId: state.entityId,
     name: state.name,
     token: state.token,
-    peEntityId: "",
-    peToken: "",
-    peTokenAt: 0,
+    peEntityId: state.peEntityId || state.entityId,
+    peToken: state.peToken,
+    peTokenAt: Date.now(),
     at: Date.now(),
     expiresAt: Date.now() + X19_TOKEN_TTL,
   };

@@ -924,6 +924,13 @@
     const stateEl = $("nte-login-state");
     const notes = (nteLoginState.notices || []).slice(-3).join(" · ");
     $("nte-sms-row").style.display = st === "need_sms" ? "flex" : "none";
+    // 频控冷却期间禁用 PE 登录按钮：继续点只会把惩罚期越拖越长
+    const peBtn = $("nte-session-pe");
+    if (peBtn) {
+      const left = Math.max(0, Number(nteLoginState.authCooldownSec ?? 0) || 0);
+      peBtn.disabled = left > 0;
+      peBtn.textContent = left > 0 ? `PE 通道登录（${Math.ceil(left / 60)} 分钟后可试）` : "PE 通道登录";
+    }
     $("nte-upstream-row").style.display = st === "need_upstream" ? "flex" : "none";
     $("nte-pass").disabled = st === "need_sms";
 
@@ -934,7 +941,9 @@
         (exp ? ` · 有效期到 ${exp}` : "") +
         (nteLoginState.pe
           ? ` · PE 通道就绪${nteLoginState.peAgeSec >= 0 ? `（${Math.round(nteLoginState.peAgeSec / 60)} 分钟前刷新）` : ""}`
-          : " · PE 通道未就绪（领取组件会失败，重新登录一次即可）") +
+          : nteLoginState.authCooldownSec > 0
+            ? ` · PE 通道未就绪：网易 PE 登录频控，约 ${Math.ceil(nteLoginState.authCooldownSec / 60)} 分钟后可点「PE 通道登录」`
+            : " · PE 通道未就绪（领取组件会失败，重新登录一次即可）") +
         (notes ? ` · ${notes}` : "");
     } else if (st === "error") {
       stateEl.textContent = `登录失败：${nteLoginState.error || "未知错误"}${notes ? ` · ${notes}` : ""}`;
@@ -953,7 +962,11 @@
       stateEl.textContent =
         `已恢复登录态：uid ${nteLoginState.entityId}` +
         (nteLoginState.name ? `（${nteLoginState.name}）` : "") +
-        (nteLoginState.pe ? " · PE 通道就绪" : " · PE 通道未就绪（需要时点「PE 通道登录」）") +
+        (nteLoginState.pe
+          ? " · PE 通道就绪"
+          : nteLoginState.authCooldownSec > 0
+            ? ` · PE 通道未就绪：频控冷却约 ${Math.ceil(nteLoginState.authCooldownSec / 60)} 分钟`
+            : " · PE 通道未就绪（需要时点「PE 通道登录」）") +
         (expHint(nteLoginState.expiresAt) ? ` · ${expHint(nteLoginState.expiresAt)}` : "");
     } else if (st === "starting") {
       stateEl.textContent = `登录中…（设备注册/风控校验可能需要几秒）${notes ? ` · ${notes}` : ""}`;
@@ -1500,7 +1513,8 @@
     $("nte-session-state").textContent = "正在走 PE（基岩版）认证…";
     const r = await post("/api/netease-service/session/pe", {});
     if (!r || !r.ok) {
-      $("nte-session-state").textContent = "PE 通道认证失败：" + ((r && r.error) || "未知原因");
+      // 服务端返回的文案已经带「PE 通道认证失败：」，这里不再重复加前缀
+      $("nte-session-state").textContent = (r && r.error) || "PE 通道认证失败（原因未知）";
       return;
     }
     $("nte-session-state").textContent = "PE 通道已就绪";

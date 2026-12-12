@@ -1069,6 +1069,8 @@ function loginSnapshot() {
     })(),
     saved: !!readSessionFile(),
     binary: !!resolveX19LoginBinary(),
+    /** 网易登录频控冷却剩余秒数（0=没有冷却）；面板据此禁用「PE 通道登录」并显示倒计时 */
+    authCooldownSec: Math.ceil(authCooldownLeft() / 1000),
   };
 }
 
@@ -1259,6 +1261,21 @@ let authCooldown: AuthCooldown = (() => {
     account: String(raw.account ?? ""),
   };
 })();
+/**
+ * PE 认证失败时给面板看的一句话。
+ *
+ * 网易的 PE 登录频控回的是「操作过于频繁，请稍后重试」——光这句话用户不知道等多久，
+ * 所以撞到频控时把冷却剩余时间写进去（冷却落盘，重启也还在）。
+ */
+function peLoginFailureMessage(peError?: string): string {
+  const reason = String(peError || "").trim() || "没有返回 pe_token";
+  if (/频繁|稍后重试/.test(reason)) {
+    const mins = Math.max(1, Math.ceil(authCooldownLeft() / 60_000));
+    return `PE 通道认证失败：${reason}（网易 PE 登录频控，已记冷却，约 ${mins} 分钟后再点「PE 通道登录」）`;
+  }
+  return `PE 通道认证失败：${reason}（当前设置为只走 PE 通道）`;
+}
+
 /** 最近一次刷新登录态的真实失败原因（面板/接口报错用它，不再一律写成「频控」） */
 let lastAuthError = "";
 /** 最近一次登录失败原因（PE-only 模式下用来告诉面板为什么没登进去） */
@@ -1503,7 +1520,12 @@ function startX19Login(input: any) {
     }
     // 只走 PE：拿不到 PE token 就当登录没成功（不再静默退化成 PC）
     if (!state.peToken) {
-      lastLoginError = `PE 通道认证失败：${state.peError || "没有返回 pe_token"}（当前设置为只走 PE 通道）`;
+      // 频控要落冷却：不记的话每次点登录都会继续撞，惩罚期只会越拖越长
+      if (/频繁|稍后重试/.test(String(state.peError || ""))) setAuthCooldown(20 * 60_000, String(state.peError || ""));
+      // sauth 本身是有效的（x19 已经登进去了），先存下来：冷却结束后点「PE 通道登录」能直接用它补 PE，
+      // 不用再让用户输一次密码
+      if (state.sauth) saveSauthFile(state.sauth, state.entityId || "");
+      lastLoginError = peLoginFailureMessage(state.peError);
       log(lastLoginError);
       return;
     }
@@ -1557,10 +1579,10 @@ async function finishLoginWithSauth(
     return { ok: false, error: state.error || `登录失败（${state.status}）` };
   }
   if (!state.peToken) {
-    return {
-      ok: false,
-      error: `PE 通道认证失败：${state.peError || "没有返回 pe_token"}（当前设置为只走 PE 通道）`,
-    };
+    if (/频繁|稍后重试/.test(String(state.peError || ""))) setAuthCooldown(20 * 60_000, String(state.peError || ""));
+    // sauth 有效（x19 已登录），存下来给冷却后的「PE 通道登录」用
+    if (state.sauth) saveSauthFile(state.sauth, state.entityId || "");
+    return { ok: false, error: peLoginFailureMessage(state.peError) };
   }
   x19Cred = {
     entityId: state.entityId,

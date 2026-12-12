@@ -381,6 +381,7 @@ PE token 相关：
 | 提示「缺少登录助手」 | 跑 `npm run build:x19login`；打包版应自带 `server/x19login[.exe]` |
 | `登录态已失效：请先登录` | 面板重新登录，或「导入登录态」 |
 | `您的帐号在另一处登录` | 手里的 PE token 已被下一次 PE 登录顶掉：点「刷新」/「PE 通道登录」重拿一套，或先退出手机上正在玩的游戏 |
+| `操作过于频繁，请稍后重试`（PE 认证那步） | 网易对 `/pe-authentication` 的登录频控。0.2.14 起会自动记 20 分钟冷却并落盘，面板显示倒计时、期间禁用「PE 通道登录」；到点再点一次即可 |
 | `PE 通道认证失败：没有返回 pe_token` | 0.2.12 及更早版本的 4399/cookie 登录分支没请求 PE（写死 `pe:false`）。升到 0.2.13 后重试；若仍失败，面板会显示 PE 侧的真实原因（例如频控、sauth 不被 PE 接受） |
 | `dial tcp: lookup …: no such host` | 本机/手机解析不了网易登录域名（`mgbsdk.matrix.netease.com`）。0.2.12 起助手会用公共 DNS + DoH 兜底；仍失败就换 Wi-Fi/移动网络，或关掉系统「私人 DNS」再试 |
 | `操作过于频繁` | 网易登录频控：等 20 分钟（`netease-bot/auth-cooldown.json`） |
